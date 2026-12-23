@@ -1,6 +1,6 @@
 # Golf Pro, an AI golf coach skill
 
-Golf Pro is an agent skill (a SKILL.md with scripts and reference files) that works as a personal golf coach. It runs in Claude, Codex, Cursor, Grok Bot, or any agent that supports SKILL.md skills.
+Golf Pro is an agent skill (a SKILL.md with scripts and reference files) that works as a personal golf coach. It works with whatever agent and model you use, including OpenAI, Claude, Gemini and Grok. If your agent can run scripts, send it raw phone video. If it is chat only, send still pictures and screenshots.
 
 - **Phone swing videos:** takes raw iPhone clips (HEVC, 240 fps slow-mo, vertical) and pulls about 11 key frames plus a contact sheet with `scripts/extract_frames.py`.
 - **Photos:** handles HEIC, JPG, and PNG, and strips EXIF and GPS data, with `scripts/heic_to_jpg.py`.
@@ -9,7 +9,21 @@ Golf Pro is an agent skill (a SKILL.md with scripts and reference files) that wo
 - **Injury and surgery:** golf-specific training before and after a hip surgery, with a staged return-to-golf plan. It always defers to your surgeon and PT.
 
 ## Install
-Copy this folder into your agent's skills directory, for example `~/.claude/skills/golf-pro/`. Dependencies are ffmpeg, ImageMagick, and pillow-heif; see SKILL.md for details.
+Steps for each app are in [INSTALL.md](INSTALL.md). For most coding agents it is one command:
+
+```bash
+git clone https://github.com/davewright5897/golf-pro-skill.git ~/.agents/skills/golf-pro
+```
+
+For Claude Code, use `~/.claude/skills/golf-pro` instead. To upload it to an app, run `sh scripts/package_skill.sh` to build the zips.
+
+## What it needs
+- **Scores:** Python 3.8+ and nothing else.
+- **Video:** ffmpeg, or `pip install imageio-ffmpeg`, or OpenCV.
+- **Photos:** Pillow and pillow-heif. macOS can manage without them.
+- **Chat only:** nothing. See `references/no-shell.md`.
+
+Your clips, scores and profile stay out of this folder. Do not commit them.
 
 ## Credits
 This skill adapts MIT-licensed work. See `references/attribution.md`, which must stay with the skill.

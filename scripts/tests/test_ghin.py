@@ -86,6 +86,9 @@ env = {k: v for k, v in os.environ.items() if not k.startswith("GHIN_")}
 rc, _, err = run(["--fetch"], env=env)
 check("--fetch without a sign-in points to the manual route", rc != 0 and "manual route" in err)
 
+rc, _, err = run(["--fetch"], env=dict(env, GHIN_NUMBER="123", GHIN_PASSWORD="made-up"))
+check("--fetch without the web-app key says so before signing in", rc != 0 and "GHIN_WEB_API_KEY" in err and "made-up" not in err)
+
 # --fetch against a stand-in for GHIN, so the request shapes are covered without an account
 calls = []
 
@@ -100,6 +103,7 @@ def fake(url, body=None, headers=None, what=""):
 
 
 g.http = fake
+g.SESSION_KEY = "stand-in"
 os.environ.update(GHIN_NUMBER="123", GHIN_PASSWORD="made-up")
 os.environ.pop("GHIN_TOKEN", None)
 data = g.fetch()

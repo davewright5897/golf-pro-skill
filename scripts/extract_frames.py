@@ -25,7 +25,12 @@ Usage:
   extract_frames.py VIDEO --from 3.3 --to 3.6 --count 12   # dense look at a window
   extract_frames.py VIDEO --even --count 12    # skip detection
 
-Needs: Python 3.8+, ffmpeg and ffprobe. Pillow is optional (labels on the sheet).
+Needs Python 3.8+ and one video reader. It uses the first it finds:
+  1. ffmpeg with ffprobe        best: sound, HDR, every phone format
+  2. ffmpeg on its own, or pip install imageio-ffmpeg
+                                same results; no system install or admin rights
+  3. OpenCV (cv2) with NumPy    picture only, so impact is found from movement alone
+Pillow is optional (labels on the sheet).
 
 The sweep-then-dense-window idea is adapted from bjornj12/golf-coach
 (MIT, (c) 2026 Bjorn Jonsson); the implementation here is new.
@@ -35,6 +40,7 @@ import array
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +49,7 @@ from fractions import Fraction
 
 ANALYSIS_W = 64          # width of the tiny grey frames used for motion
 AUDIO_SR = 16000
+FFMPEG = "ffmpeg"         # replaced by pick_engine() when only a bundled copy exists
 HDR_TRANSFERS = {"arib-std-b67": "HLG", "smpte2084": "PQ"}
 
 
@@ -112,17 +119,184 @@ def probe(path):
     }
 
 
+def probe_ffmpeg_only(path):
+    """Same facts as probe(), read from ffmpeg's own banner when ffprobe is missing."""
+    _, _, err = run([FFMPEG, "-hide_banner", "-nostdin", "-i", path])
+    vid = None
+    for m in re.finditer(r"Stream #\d+:\d+[^\n]*?: Video: ([^\n]+)((?:\n\s{4,}(?!Stream)[^\n]*)*)", err):
+        if "attached pic" not in m.group(1):
+            vid = m
+            break
+    size = vid and re.search(r"[ ,](\d{2,5})x(\d{2,5})", vid.group(1))
+    if not size:
+        die("ffmpeg cannot read this file. It may be a partial upload or not a video.\n" + err.strip()[-400:])
+    line, extra = vid.group(1), vid.group(2)
+    m = re.search(r"rotation of (-?[\d.]+) degrees", extra)
+    rot = int(round(float(m.group(1)))) if m else 0
+    w, h = int(size.group(1)), int(size.group(2))
+    dw, dh = (h, w) if abs(rot) % 180 == 90 else (w, h)
+    d = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    dur = int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)) if d else 0.0
+    f = re.search(r"([\d.]+)(k?) fps", line) or re.search(r"([\d.]+)(k?) tbr", line)
+    fps = float(f.group(1)) * (1000 if f.group(2) else 1) if f else 30.0
+    if not 0 < fps <= 1000:
+        fps = 30.0
+    audio = None
+    for i, a in enumerate(re.findall(r"Stream #\d+:\d+[^\n]*?: Audio: (\w+)", err)):
+        if a not in ("none", "unknown", "apac"):
+            audio = i
+            break
+    tag = lambda k: (re.search(r"^\s*%s\s*: (.+)$" % re.escape(k), err, re.M) or [None, None])[1]
+    return {
+        "file": os.path.basename(path), "codec": line.split()[0].strip(","),
+        "stored_size": [w, h], "rotation_deg": rot, "display_size": [dw, dh],
+        "orientation": "vertical" if dh > dw else "horizontal",
+        "fps": round(fps, 2), "duration_s": round(dur, 3),
+        "hdr": next((v for k, v in HDR_TRANSFERS.items() if k in line), None),
+        "audio_stream": audio, "has_audio": audio is not None,
+        "recorded_at": tag("com.apple.quicktime.creationdate") or tag("creation_time"),
+        "device": tag("com.apple.quicktime.model"),
+    }
+
+
+# --------------------------------------------------------------------------- OpenCV fallback
+
+def cv_frames(path):
+    """Yield (time, capture) for each frame. Call capture.retrieve() only when the picture is needed."""
+    import cv2
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        die("OpenCV cannot read this file. It may be a partial upload, or a format this OpenCV build lacks.")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    n, last = 0, -1.0
+    while cap.grab():
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if t <= last or (n and t == 0):                       # some builds do not report time
+            t = last + 1.0 / fps if last >= 0 else 0.0
+        yield t, cap
+        last, n = t, n + 1
+    cap.release()
+
+
+def probe_cv(path):
+    import cv2
+    cap = cv2.VideoCapture(path)
+    ok, frame = cap.read() if cap.isOpened() else (False, None)
+    if not ok:
+        die("OpenCV cannot read this file. It may be a partial upload, or a format this OpenCV build lacks.")
+    dh, dw = frame.shape[:2]                                  # already turned upright by OpenCV 4.5+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = fps if 0 < fps <= 1000 else 30.0
+    count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+    code = int(cap.get(cv2.CAP_PROP_FOURCC))
+    rot = int(cap.get(cv2.CAP_PROP_ORIENTATION_META)) if hasattr(cv2, "CAP_PROP_ORIENTATION_META") else 0
+    cap.release()
+    return {
+        "file": os.path.basename(path), "codec": "".join(chr(code >> 8 * i & 255) for i in range(4)).strip("\0 ") or "unknown",
+        "stored_size": [dw, dh], "rotation_deg": rot, "display_size": [dw, dh],
+        "orientation": "vertical" if dh > dw else "horizontal",
+        "fps": round(fps, 2), "duration_s": round(max(count, 1) / fps, 3), "hdr": None,
+        "audio_stream": None, "has_audio": None, "recorded_at": None, "device": None,
+    }
+
+
+def motion_curve_cv(path, info):
+    import cv2
+    import numpy as np
+    dw, dh = info["display_size"]
+    ah = max(16, int(round(ANALYSIS_W * dh / dw / 2)) * 2)
+    rate = min(info["fps"], 60.0)
+    if info["duration_s"] * rate > 9000:
+        rate = max(8.0, 9000 / info["duration_s"])
+    prev, curve, luma, k = None, [], [], 0
+    for t, cap in cv_frames(path):
+        if t + 0.5 / info["fps"] < k / rate:
+            continue
+        ok, img = cap.retrieve()
+        if not ok:
+            continue
+        g = cv2.cvtColor(cv2.resize(img, (ANALYSIS_W, ah), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.int16)
+        d = np.abs(g - prev) if prev is not None else np.zeros_like(g)
+        v, prev = float(d[d > 10].sum()) / g.size, g
+        while k / rate <= t + 0.5 / info["fps"]:              # variable frame rate: hold through gaps
+            curve.append(v)
+            luma.append(float(g.mean()))
+            v, k = 0.0, k + 1
+    if len(curve) < 3:
+        die("could not decode enough video frames")
+    curve[0] = curve[1]
+    return rate, curve, sum(luma) / len(luma)
+
+
+def grab_all_cv(path, info, jobs, side):
+    """One pass through the clip, saving each wanted frame. Seeking is unreliable in phone video."""
+    import cv2
+    dw, dh = info["display_size"]
+    k = min(1.0, side / max(dw, dh))
+    size = (max(2, int(dw * k)), max(2, int(dh * k)))
+
+    def save(img, dest):
+        ok, buf = cv2.imencode(".jpg", cv2.resize(img, size, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 93])
+        if ok:
+            with open(dest, "wb") as f:
+                f.write(buf.tobytes())
+
+    todo, img = sorted(jobs), None
+    for t, cap in cv_frames(path):
+        if not todo:
+            break
+        near_end = t > info["duration_s"] - 0.3
+        if t + 0.5 / info["fps"] < todo[0][0] and not near_end:
+            continue
+        ok, got = cap.retrieve()
+        img = got if ok else img
+        while todo and img is not None and t + 0.5 / info["fps"] >= todo[0][0]:
+            save(img, todo.pop(0)[1])
+    for _, dest in todo:                                      # asked for a moment past the last frame
+        if img is not None:
+            save(img, dest)
+
+
+def pick_engine(want):
+    """Which video reader to use: 'ffmpeg', 'ffmpeg-only' or 'opencv'."""
+    global FFMPEG
+    if want in (None, "ffmpeg"):
+        if shutil.which("ffmpeg"):
+            return "ffmpeg" if shutil.which("ffprobe") else "ffmpeg-only"
+    if want in (None, "ffmpeg", "imageio"):
+        try:
+            import imageio_ffmpeg
+            FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+            return "ffmpeg-only"
+        except Exception:                                     # noqa: BLE001 - not installed, or no binary for this system
+            pass
+    if want in (None, "opencv"):
+        try:
+            import cv2  # noqa: F401
+            import numpy  # noqa: F401
+            return "opencv"
+        except ImportError:
+            pass
+    die("no way to read video here. Any one of these fixes it:\n"
+        "  - install ffmpeg (macOS: brew install ffmpeg; Debian/Ubuntu: sudo apt-get install ffmpeg; Windows: winget install ffmpeg)\n"
+        "  - python3 -m pip install imageio-ffmpeg\n"
+        "  - python3 -m pip install opencv-python-headless numpy\n"
+        "Or skip the script: ask the golfer for still pictures (references/no-shell.md).")
+
+
 # --------------------------------------------------------------------------- signals
 
 def motion_curve(path, info):
     """Amount of movement between frames, sampled evenly. ffmpeg auto-rotates."""
+    if info["reader"] == "opencv":
+        return motion_curve_cv(path, info)
     dw, dh = info["display_size"]
     aw = ANALYSIS_W
     ah = max(16, int(round(aw * dh / dw / 2)) * 2)
     rate = min(info["fps"], 60.0)
     if info["duration_s"] * rate > 9000:           # very long clip: sample more coarsely
         rate = max(8.0, 9000 / info["duration_s"])
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-an",
+    cmd = [FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-an",
            "-vf", "fps=%.4f:start_time=0,scale=%d:%d:flags=area,format=gray" % (rate, aw, ah),
            "-f", "rawvideo", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -161,7 +335,7 @@ def audio_clicks(path, info):
     """Sharp onsets in the sound: [(time, strength)], strongest first."""
     if info["audio_stream"] is None:
         return []
-    rc, raw, _ = run(["ffmpeg", "-v", "error", "-nostdin", "-i", path,
+    rc, raw, _ = run([FFMPEG, "-v", "error", "-nostdin", "-i", path,
                       "-map", "0:a:%d" % info["audio_stream"], "-vn",
                       "-af", "highpass=f=900,aresample=%d:async=1:first_pts=0" % AUDIO_SR,
                       "-ac", "1", "-f", "s16le", "-"], binary=True)
@@ -332,7 +506,7 @@ def grab(path, info, t, dest, filters):
     err = ""
     for vf in list(filters):
         for tt in (t, max(0.0, t - 2.0 / info["fps"]), max(0.0, t - 0.15)):   # step back at the tail
-            rc, _, err = run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", "%.4f" % tt, "-i", path,
+            rc, _, err = run([FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", "%.4f" % tt, "-i", path,
                               "-map", "0:v:0", "-frames:v", "1", "-vf", vf, "-q:v", "2", dest])
             if rc == 0 and os.path.exists(dest) and os.path.getsize(dest) > 0:
                 if filters[0] != vf:
@@ -347,7 +521,7 @@ def contact_sheet(files, labels, dest, cols):
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
-        return sheet_ffmpeg(files, dest, cols)
+        return sheet_ffmpeg(files, dest, cols) if shutil.which(FFMPEG) or os.path.isfile(FFMPEG) else sheet_cv(files, dest, cols)
     ims = [Image.open(f).convert("RGB") for f in files]
     w, h = ims[0].size
     tw = 360 if h >= w else 480
@@ -368,12 +542,28 @@ def contact_sheet(files, labels, dest, cols):
     return "labelled"
 
 
+def sheet_cv(files, dest, cols):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return "failed (install Pillow)"
+    ims = [cv2.imdecode(np.fromfile(f, dtype=np.uint8), cv2.IMREAD_COLOR) for f in files]
+    h, w = ims[0].shape[:2]
+    tw = 360 if h >= w else 480
+    th = int(round(tw * h / w))
+    ims = [cv2.copyMakeBorder(cv2.resize(i, (tw, th), interpolation=cv2.INTER_AREA), 3, 3, 3, 3, cv2.BORDER_CONSTANT) for i in ims]
+    ims += [np.zeros_like(ims[0])] * (-len(ims) % cols)
+    cv2.imencode(".jpg", cv2.vconcat([cv2.hconcat(ims[k:k + cols]) for k in range(0, len(ims), cols)]))[1].tofile(dest)
+    return "unlabelled (install Pillow for labels); order is left to right, top to bottom"
+
+
 def sheet_ffmpeg(files, dest, cols):
     rows = math.ceil(len(files) / cols)
     with tempfile.TemporaryDirectory() as td:
         for k, f in enumerate(files):
             shutil.copy(f, os.path.join(td, "%03d.jpg" % (k + 1)))
-        rc, _, err = run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-framerate", "1", "-i",
+        rc, _, err = run([FFMPEG, "-v", "error", "-nostdin", "-y", "-framerate", "1", "-i",
                           os.path.join(td, "%03d.jpg"), "-vf",
                           "scale=360:-2,tile=%dx%d:padding=6:margin=6" % (cols, rows),
                           "-frames:v", "1", "-q:v", "3", dest])
@@ -404,18 +594,18 @@ def main():
     ap.add_argument("--count", type=int, default=10, help="frames for --even, --from/--to and fallback")
     ap.add_argument("--size", type=int, default=1280, help="longest side of each frame in pixels")
     ap.add_argument("--cols", type=int, default=4, help="contact sheet columns")
+    ap.add_argument("--reader", choices=("ffmpeg", "imageio", "opencv"), help="force one video reader")
     a = ap.parse_args()
 
-    for tool in ("ffmpeg", "ffprobe"):
-        if not shutil.which(tool):
-            die(tool + " not found. Install ffmpeg (macOS: brew install ffmpeg; Debian/Ubuntu: apt-get install ffmpeg).")
     if not os.path.isfile(a.video):
         die("no such file: " + a.video)
     if (a.t0 is None) != (a.t1 is None):
         die("--from and --to go together")
     if a.count < 1 or a.count > 60:
         die("--count must be 1 to 60")
-    info = probe(a.video)
+    engine = pick_engine(a.reader)
+    info = {"ffmpeg": probe, "ffmpeg-only": probe_ffmpeg_only, "opencv": probe_cv}[engine](a.video)
+    info["reader"] = engine
     dur, fps = info["duration_s"], info["fps"]
     high = fps >= 100
     info["slow_mo"] = ("high-frame-rate capture (%d fps, real-time timestamps)" % round(fps)) if high else "no"
@@ -504,11 +694,15 @@ def main():
     if min(info["display_size"]) < 480:
         warn.append("Low resolution (%dx%d); it may have been compressed when it was sent." % tuple(info["display_size"]))
 
+    if engine == "opencv":
+        warn.append("Read with OpenCV: no sound, so impact comes from movement only, and HDR clips may look washed out. Check the impact frame by eye.")
     filters = video_filters(info, a.size)
     files, labels, rows = [], [], []
-    for k, (name, t) in enumerate(pts, 1):
-        dest = os.path.join(fdir, "%02d_%s_t%.3fs.jpg" % (k, name, t))
-        if grab(a.video, info, t, dest, filters):
+    dests = [os.path.join(fdir, "%02d_%s_t%.3fs.jpg" % (k, name, t)) for k, (name, t) in enumerate(pts, 1)]
+    if engine == "opencv":
+        grab_all_cv(a.video, info, [(t, d) for (_, t), d in zip(pts, dests)], a.size)
+    for k, ((name, t), dest) in enumerate(zip(pts, dests), 1):
+        if os.path.exists(dest) if engine == "opencv" else grab(a.video, info, t, dest, filters):
             files.append(dest)
             labels.append("%d %s  %.2fs" % (k, name, t))
             rows.append({"n": k, "phase_estimate": name, "t": round(t, 3), "file": dest})

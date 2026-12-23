@@ -75,6 +75,27 @@ check("--swing 1 picks the practice swing", bool(r) and abs(r["frames"][7]["t"] 
 r, _ = frames("IMG_4821.MOV", "--from", "2.05", "--to", "2.15", "--count", "12")
 check("dense window", bool(r) and len(r["frames"]) == 12)
 
+# The fallback readers, for places without a full ffmpeg install
+for reader, module in (("imageio", "imageio_ffmpeg"), ("opencv", "cv2")):
+    try:
+        __import__(module)
+    except ImportError:
+        print("SKIP  %s reader: %s not installed" % (reader, module))
+        continue
+    for clip, method, imp, tol, ph in CASES[:4]:
+        r, out = frames(clip, "--reader", reader)
+        if not r:
+            check("%s, %s" % (reader, clip), False, "crashed")
+            continue
+        hit = next((f for f in r["frames"] if f["phase_estimate"] == "impact"), None)
+        n = len(glob.glob(os.path.join(out, "frames", "*.jpg")))
+        slack = tol if reader == "imageio" else (0.35 if "baked" in clip else 0.06)     # OpenCV has no sound to go by
+        if reader == "opencv" and "two swings" in clip and hit:
+            imp = min((2.10, 6.10), key=lambda v: abs(v - hit["t"]))                    # nor can it tell which one hit a ball
+        check("%s reader, %s" % (reader, clip), bool(hit) and abs(hit["t"] - imp) <= slack and red(hit["file"]) and n == 11
+              and os.path.exists(os.path.join(out, "contact_sheet.jpg")) and r["clip"]["display_size"] == [540, 960],
+              hit and "%s, found %.3fs, true %.3fs, confidence %s" % (r["detection"]["method"], hit["t"], imp, r["detection"]["confidence"]))
+
 for m in (None, "libheif", "imagemagick"):
     out = tempfile.mkdtemp(prefix="photos-", dir=work)
     src = [os.path.join(work, f) for f in (["IMG_0001.HEIC", "mislabelled.jpg", "sideways.jpg", "shot.png"] if m is None else ["IMG_0001.HEIC"])]

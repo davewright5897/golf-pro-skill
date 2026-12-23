@@ -18,6 +18,8 @@ par1..par18, putts1..putts18, fir1..fir18, gir1..gir18, pen1..pen18.
 
 --fetch reads GHIN_NUMBER (or email) and GHIN_PASSWORD from the environment, or a
 GHIN_TOKEN copied from a signed-in ghin.com session together with GHIN_NUMBER.
+The password route also needs GHIN_WEB_API_KEY, the public ghin.com web-app key
+published in the n8io/ghin source. It needs internet access.
 It uses the private API behind ghin.com. That API is undocumented and unsupported,
 can change or break at any time, and may not be allowed by GHIN's terms. It only
 reads; it never posts a score. Credentials are never printed or saved.
@@ -367,6 +369,8 @@ def fetch():
     fallback = "\nUse the manual route instead: copy the score history from ghin.com or the app and pass it as a file."
     if not who or not (pw or token):
         die("--fetch needs GHIN_NUMBER and GHIN_PASSWORD (or GHIN_TOKEN) in the environment." + fallback)
+    if not token and not SESSION_KEY:
+        die("--fetch with a password also needs GHIN_WEB_API_KEY, the public ghin.com web-app key. See references/ghin-guide.md." + fallback)
     gid = who if who.isdigit() else None
     try:
         if token:

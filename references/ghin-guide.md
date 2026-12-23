@@ -2,6 +2,8 @@
 
 ## Three ways in, easiest first
 
+Cannot run scripts? Take screenshots or pasted text and use `no-shell.md`, section 4.
+
 **1. Screenshots or pasted text.** The golfer opens their score history in the GHIN app or on ghin.com and sends screenshots or copies the list. From screenshots, read the rows into a CSV yourself, show the golfer how many rows you read and flag any you could not make out. Pasted text can go straight in:
 
 ```bash
@@ -15,9 +17,13 @@ The parser needs one round per line. If a paste splits a round across lines, tur
 **3. Automatic pull.** Only when the golfer asks for it and has set their own sign-in as environment variables:
 
 ```bash
-# GHIN_NUMBER and GHIN_PASSWORD are already set as secrets
+# GHIN_NUMBER, GHIN_PASSWORD and GHIN_WEB_API_KEY are already set in the environment
 python3 scripts/ghin_stats.py --fetch --save PROFILE_FOLDER/ghin.json
 ```
+
+`GHIN_WEB_API_KEY` is the public ghin.com web-app key, published in the MIT-licensed [n8io/ghin](https://github.com/n8io/ghin) source. It is not a personal secret, but it is left out of this skill so secret scanners do not flag it. It is not needed with a `GHIN_TOKEN`.
+
+This needs internet access. Many chat apps run code with no outside connection, so there use way 1 or 2.
 
 Tell them first: this uses the private service behind ghin.com, not an official one. It may break without warning and may not be allowed under GHIN's terms. It only reads scores. Never ask for the password in chat, print it, or put it in a file. If sign-in fails, do not keep retrying; use way 1.
 
@@ -45,5 +51,3 @@ Peer figures are Shot Scope averages as tabulated by [DataTee](https://www.datat
 ## Asking for better data
 
 "For your next five rounds, post hole by hole and fill in putts, fairways and greens. Jot penalties on the card." That is enough to unlock the leak table.
-
-**Extra setting for the automatic pull:** also set `GHIN_WEB_API_KEY` to the public ghin.com web-app key published in the MIT-licensed [n8io/ghin](https://github.com/n8io/ghin) source. It is not a personal secret, but it is kept out of this repo so secret scanners don't flag it.

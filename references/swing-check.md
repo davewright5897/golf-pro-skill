@@ -25,11 +25,13 @@ Lead = target side (left side for a right-handed golfer). Trail = the other side
 
 ## 2. Pull the frames
 
+Cannot run scripts? Use `no-shell.md` to get stills from the golfer, then carry on at section 3.
+
 ```bash
 python3 scripts/extract_frames.py "CLIP" OUTDIR
 ```
 
-Any filename works. Sort out what it prints:
+Any filename works. If ffmpeg is missing it falls back to imageio-ffmpeg, then OpenCV. OpenCV cannot hear the ball, so check the impact frame by eye. Sort out what it prints:
 
 | It prints | Do this |
 |---|---|
@@ -109,7 +111,7 @@ For early extension, compare the seat line at address with the seat line at impa
 
 ## 6. Grip check from photos
 
-Convert first: `python3 scripts/heic_to_jpg.py PHOTO -o OUTDIR` (fine for JPG and PNG too).
+Convert first if you can run scripts: `python3 scripts/heic_to_jpg.py PHOTO -o OUTDIR` (fine for JPG and PNG too).
 
 Ask for two shots facing the camera: grip held **up** at chest height, and the normal address with the club **down**.
 

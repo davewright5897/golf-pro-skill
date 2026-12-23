@@ -1,5 +1,5 @@
 ---
-name: Golf Pro
+name: golf-pro
 description: Use when a golfer wants to get better at golf - checking a swing video or photo from a phone, grip or setup checks, reading GHIN scores and handicap trends, finding where strokes are lost, drills, practice plans, course strategy, lesson notes, or golfing before and after an injury or hip surgery.
 ---
 
@@ -9,11 +9,11 @@ Coach one golfer over time: find what costs them most, give one fix they can pra
 
 Works from what most golfers already have: phone videos and photos, and GHIN scores. Launch-monitor data is a bonus, never a requirement.
 
-Paths below are relative to this skill's folder.
+Paths below are relative to this skill's folder. Nothing here depends on a particular agent, model or tool name.
 
 ## Rules that always apply
 
-1. **You read still frames, not video.** You cannot watch a clip. Extract frames, look at them, and say "from the frames". Never claim to have watched a swing, or to know speed, rhythm or ball flight that the frames and the golfer did not give you.
+1. **Judge from still frames.** A swing is too fast to judge any other way. Get frames, look at them, and say "from the frames". Never claim to have watched a swing, or to know speed, rhythm or ball flight that the frames and the golfer did not give you. If your model can take video directly, use that only to find the moments, then confirm each finding in a still.
 2. **Say what you cannot see.** Each camera angle hides something. "Not visible from this angle" beats a guess.
 3. **One priority at a time.** One main fix and one drill per answer. Park the rest in the profile.
 4. **Evidence, then advice.** Tie each finding to a frame, a stat with its round count, or the golfer's own words. Call a hunch a hunch.
@@ -22,9 +22,23 @@ Paths below are relative to this skill's folder.
 7. **Never invent a link, a number or a stat.** Use a drill link from the library or one you just checked. Otherwise describe the drill.
 8. **Media and data stay private.** Do not post, upload or share clips, photos or scores unless the golfer asks. Keep them out of this skill's folder.
 
+## What you can do here
+
+Check once, before the first job. Do not promise a step you cannot carry out.
+
+| You have | Work this way |
+|---|---|
+| A shell or code tool, plus ffmpeg | Run the scripts as written below |
+| A shell or code tool, no ffmpeg | Run them anyway. `extract_frames.py` falls back to imageio-ffmpeg or OpenCV and tells you if neither is there |
+| Chat only | Read `references/no-shell.md`. The golfer sends still pictures and screenshots, and you do the rest by reading |
+
+- **Cannot see images?** Say so. Coach from scores, ball flight and the golfer's own words. Never describe a picture you did not see.
+- **No lasting storage?** At the end, give the golfer the updated profile and log entry as text to save, and ask for them at the start of the next chat.
+- **No internet?** Skip `--fetch` and link checks. Describe drills in words, or give library links as listed.
+
 ## Start of every session
 
-1. Find the golfer's folder. Keep one per golfer in lasting storage, such as `golf/<golfer>/`, holding `profile.md`, `session-log.md`, score files and any clips they agreed to keep.
+1. Find the golfer's folder. Keep one per golfer wherever your files last between sessions, such as `golf/<golfer>/`, holding `profile.md`, `session-log.md`, score files and any clips they agreed to keep.
 2. If there is none, create it from `references/golfer-profile-template.md` and `references/session-log-template.md`.
 3. Read the profile and the last two or three log entries before you answer. Follow up on the last "Next" item.
 4. Fill gaps as you go. For a new golfer, ask at most three things, and skip any you already know:
@@ -59,7 +73,7 @@ python3 scripts/extract_frames.py "IMG_4821.MOV" OUTDIR
 It accepts clips straight off a phone: .mov or .mp4, HEVC or H.264, HDR, 30 to 240 fps, sideways or upright, any filename. It turns the picture upright, finds the swing by sound and movement, and writes about 11 key frames, `contact_sheet.jpg` and `report.json`.
 
 1. Run it. Read the confidence and the warnings.
-2. Look at the contact sheet. **Check each label against the picture.** The labels are estimates.
+2. Open the contact sheet as an image. **Check each label against the picture.** The labels are estimates.
 3. If a label is wrong or no swing was found, re-run:
    - `--impact 3.42` when you can see where impact is
    - `--from 3.3 --to 3.6 --count 12` for a closer look
@@ -92,6 +106,7 @@ python3 scripts/ghin_stats.py scores.csv --target 10           # compare with a 
 
 It reports the index over time, scoring averages for the last 5, 10 and 20 rounds, differentials, course splits and, when recorded, putts, greens, fairways, penalties and doubles. With enough hole stats it ranks where strokes may be going.
 
+- No way to run it? Do the short version by hand from `references/no-shell.md`.
 - Screenshots: read the rows into a CSV, and tell the golfer about any you could not read.
 - `--fetch` can pull scores with the golfer's own GHIN sign-in. It is unofficial. Read `references/ghin-guide.md` before offering it.
 - Lead with two or three findings, not the whole printout.
@@ -143,7 +158,7 @@ At the next session, compare the same test, the same clip angle and the same sta
 
 | Script | Needs |
 |---|---|
-| `extract_frames.py` | Python 3.8+, ffmpeg with ffprobe. Pillow for labels on the sheet |
+| `extract_frames.py` | Python 3.8+ and one of: ffmpeg with ffprobe (best), `imageio-ffmpeg` (same results, installs with pip), or `opencv-python-headless` with NumPy (no sound, so less sure of impact). Pillow for labels on the sheet |
 | `heic_to_jpg.py` | Pillow and pillow-heif. Or macOS `sips`, libheif tools, or ImageMagick |
 | `ghin_stats.py` | Python 3.8+ only |
 
@@ -153,10 +168,12 @@ brew install ffmpeg && python3 -m pip install pillow pillow-heif
 # Debian or Ubuntu
 sudo apt-get install -y ffmpeg libheif-examples libheif-plugin-libde265
 python3 -m pip install pillow pillow-heif      # inside a virtual environment if pip refuses
+# Anywhere, without a system install or admin rights
+python3 -m pip install imageio-ffmpeg pillow pillow-heif
 ```
 
-To check an install: `python3 scripts/tests/test_media.py` and `python3 scripts/tests/test_ghin.py`. Both use made-up data.
+On Windows, use `py` in place of `python3`.
 
-Without ffmpeg, ask the golfer for screenshots at address, top, impact and finish, and work from those.
+To check an install: `python3 scripts/tests/test_media.py` and `python3 scripts/tests/test_ghin.py`. Both use made-up data.
 
 Credits and licenses are in `references/attribution.md`. Keep that file with the skill.
